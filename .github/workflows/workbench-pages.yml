@@ -72,6 +72,9 @@ jobs:
           test -s _site/gdsuite-workbench/index.html
           printf '%s\n' "$TAG" > _site/gdsuite-workbench/release.txt
           echo "Publishing Workbench docs from $TAG" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check that the existing home page is present
+        if: steps.release.outputs.deploy == 'true'
+        run: test -s _site/index.html
       - uses: actions/upload-pages-artifact@v3
         if: steps.release.outputs.deploy == 'true'
         with:
