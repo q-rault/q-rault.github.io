@@ -1,0 +1,96 @@
+name: Publish public site and Workbench docs
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      deploy: ${{ steps.release.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Find the published Workbench docs
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh api --paginate --slurp 'repos/q-rault/gdsuite/releases?per_page=100' | jq -c '
+            add | map(select(.draft == false and
+              (.tag_name | test("^workbench-v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$")) and
+              any(.assets[]; .name == "workbench-docs.tar.gz")))
+            | max_by(.published_at)')
+          tag=$(jq -r '.tag_name // ""' <<<"$release")
+          if [[ -z "$tag" && "$GITHUB_EVENT_NAME" == schedule ]]; then
+            echo "No Workbench release is published yet." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] &&
+             current=$(curl -fsS https://q-rault.github.io/gdsuite-workbench/release.txt) &&
+             [[ "$current" == "$tag" ]]; then
+            echo "Workbench docs already show $tag." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ -n "$tag" ]]; then
+            expected=$(jq -er '.assets[] | select(.name == "workbench-docs.tar.gz") | .digest | select(startswith("sha256:")) | sub("^sha256:"; "")' <<<"$release")
+            gh release download "$tag" --repo q-rault/gdsuite --pattern workbench-docs.tar.gz --dir "$RUNNER_TEMP"
+            echo "$expected  $RUNNER_TEMP/workbench-docs.tar.gz" | sha256sum --check
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/configure-pages@v5
+        if: steps.release.outputs.deploy == 'true'
+      - uses: actions/jekyll-build-pages@v1
+        if: steps.release.outputs.deploy == 'true'
+        with:
+          source: ./
+          destination: ./_site
+      - name: Add Workbench to the site
+        if: steps.release.outputs.tag != ''
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          mkdir _site/gdsuite-workbench
+          tar -xzf "$RUNNER_TEMP/workbench-docs.tar.gz" -C _site/gdsuite-workbench
+          test -s _site/gdsuite-workbench/index.html
+          printf '%s\n' "$TAG" > _site/gdsuite-workbench/release.txt
+          echo "Publishing Workbench docs from $TAG" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check that the existing home page is present
+        if: steps.release.outputs.deploy == 'true'
+        run: test -s _site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.release.outputs.deploy == 'true'
+        with:
+          path: ./_site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
