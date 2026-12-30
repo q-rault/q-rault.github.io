@@ -67,7 +67,8 @@ jobs:
         env:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
-          mkdir _site/gdsuite-workbench
+          # Jekyll's container owns _site. Give only the Workbench subdirectory to this step.
+          sudo install -d -m 755 -o "$(id -u)" -g "$(id -g)" _site/gdsuite-workbench
           tar -xzf "$RUNNER_TEMP/workbench-docs.tar.gz" -C _site/gdsuite-workbench
           test -s _site/gdsuite-workbench/index.html
           printf '%s\n' "$TAG" > _site/gdsuite-workbench/release.txt
